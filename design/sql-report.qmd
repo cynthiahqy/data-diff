@@ -1,0 +1,1406 @@
+---
+title: "From old to new: the demo pairs as SQL"
+subtitle: "Each `*-old.parquet` shown beside its `*-new.parquet`, with a SQL query that turns one into the other"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-copy: true
+execute:
+  warning: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+library(DBI)
+library(duckdb)
+library(knitr)
+
+Sys.setenv(TZ = "UTC")
+con <- dbConnect(duckdb(shared_home = FALSE))
+
+# Expose one demo pair as the views `old` and `new`, so the SQL in each
+# section can refer to them by those names.
+load_pair <- function(name) {
+  for (side in c("old", "new")) {
+    dbExecute(con, sprintf(
+      "CREATE OR REPLACE VIEW %s AS SELECT * FROM read_parquet('../demo/%s-%s.parquet')",
+      side, name, side
+    ))
+  }
+}
+
+schema_of <- function(view) {
+  d <- dbGetQuery(con, sprintf("DESCRIBE %s", view))
+  paste(sprintf("%s %s", d$column_name, d$column_type), collapse = ", ")
+}
+
+# Timestamps lose their sub-second part when R prints them, and that part can be
+# the whole edit (see `promoted`), so spell it out.
+plain <- function(df) {
+  for (nm in names(df)) {
+    if (inherits(df[[nm]], "POSIXct")) {
+      df[[nm]] <- format(df[[nm]], "%Y-%m-%d %H:%M:%OS6")
+    }
+  }
+  df
+}
+
+show_view <- function(view) {
+  df <- plain(dbGetQuery(con, sprintf("SELECT * FROM %s", view)))
+  print(kable(df, caption = sprintf("**%s**: %s", view, schema_of(view))))
+}
+
+# Say whether a query result (`out` for the first query in a section, `alt` for
+# an alternative) rebuilds the table named by `target` exactly: same columns in
+# the same order, same types, same rows in the same order.
+check <- function(result = out, target = "new") {
+  want <- dbGetQuery(con, sprintf("SELECT * FROM %s", target))
+  same <- isTRUE(all.equal(result, want, check.attributes = TRUE)) &&
+    identical(names(result), names(want)) &&
+    identical(vapply(result, function(x) class(x)[1], ""),
+              vapply(want, function(x) class(x)[1], ""))
+  if (same) {
+    cat(sprintf("**Check:** this query rebuilds `%s` exactly, with the same columns, types, and row order.\n", target))
+  } else {
+    cat(sprintf("**Check failed:** this query does not rebuild `%s`. It returned:\n\n", target))
+    print(kable(plain(result)))
+  }
+}
+```
+
+## How to read this report
+
+`data-diff` compares two tables and reports the cheapest account of what changed. This report takes each demo pair and goes the other way. It shows the two files side by side and then gives a SQL query, written for DuckDB, that produces the new table from the old one.
+
+The queries are not the only ones that would work, and they are not part of what `data-diff` reports. A diff is evidence about what changed, and a query is one way of stating that change. Wherever the diff says something specific, such as a rename or a swap, the query uses the matching SQL construct. Wherever the evidence only gives values, such as a regenerated file, the query states the values and does not pretend to compute them.
+
+Each section then shows alternative queries that produce the same new table. They differ in style, for example `CASE` against a patch table joined in, or `SELECT * REPLACE` against listing every column. They also differ in what they assume about the data, and the text points that out where it matters. Every alternative is checked in the same way as the first query.
+
+Every query below is run when the report renders. The line under each one says whether the result matches the new file, including column order, column types, and row order. The `data-diff` output quoted for each pair is copied from `demo/README.md`, where `tests/readme.rs` keeps it honest.
+
+## Value edits
+
+### Edited cells
+
+```text
+$ data-diff demo/basic-old.parquet demo/basic-new.parquet --key id
+table_key([id], basis: declared)
+row_edit(rows: 1, changes: 2, columns: [name, score])
+```
+
+```{r}
+#| label: basic-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("basic")
+show_view("old")
+show_view("new")
+```
+
+One row changed in two columns, so the query rewrites those two cells for that row and passes everything else through.
+
+```{sql}
+--| label: basic-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    CASE WHEN id = 2 THEN 'Bea' ELSE name END AS name,
+    CASE WHEN id = 2 THEN 25 ELSE score END AS score
+FROM old
+```
+
+```{r}
+#| label: basic-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+`SELECT * REPLACE` rewrites only the named columns and keeps the rest, and a patch table joined in states the changed row once. The `UNION ALL` version deletes the row and inserts its new version.
+
+```{sql}
+--| label: basic-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (
+    CASE WHEN id = 2 THEN 'Bea' ELSE name END AS name,
+    CASE WHEN id = 2 THEN 25 ELSE score END AS score
+)
+FROM old
+```
+
+```{r}
+#| label: basic-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: basic-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT o.id, COALESCE(p.name, o.name) AS name, COALESCE(p.score, o.score) AS score
+FROM old AS o
+LEFT JOIN (VALUES (2, 'Bea', 25)) AS p(id, name, score) ON o.id = p.id
+ORDER BY o.id
+```
+
+```{r}
+#| label: basic-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: basic-alt-sql-3
+--| connection: con
+--| output.var: alt
+SELECT * FROM old WHERE id <> 2
+UNION ALL
+SELECT 2, 'Bea', 25
+ORDER BY id
+```
+
+```{r}
+#| label: basic-alt-check-3
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### A compound key
+
+```text
+$ data-diff demo/compound-key-old.parquet demo/compound-key-new.parquet
+table_key([region, quarter], basis: guessed, overlap: 1.00)
+row_edit(rows: 1, changes: 1, columns: [revenue])
+```
+
+```{r}
+#| label: compound-key-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("compound-key")
+show_view("old")
+show_view("new")
+```
+
+No single column identifies a row here, so the row to edit is named by both key columns.
+
+```{sql}
+--| label: compound-key-sql
+--| connection: con
+--| output.var: out
+SELECT
+    region,
+    quarter,
+    CASE WHEN region = 'south' AND quarter = 'q1' THEN 950 ELSE revenue END AS revenue
+FROM old
+```
+
+```{r}
+#| label: compound-key-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The patch table is keyed by both columns, and the join has to match on both.
+
+```{sql}
+--| label: compound-key-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (
+    CASE WHEN region = 'south' AND quarter = 'q1' THEN 950 ELSE revenue END AS revenue
+)
+FROM old
+```
+
+```{r}
+#| label: compound-key-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: compound-key-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT o.region, o.quarter, COALESCE(p.revenue, o.revenue) AS revenue
+FROM old AS o
+LEFT JOIN (VALUES ('south', 'q1', 950)) AS p(region, quarter, revenue)
+    ON o.region = p.region AND o.quarter = p.quarter
+ORDER BY o.region, o.quarter
+```
+
+```{r}
+#| label: compound-key-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### Edits scattered across rows and columns
+
+```text
+$ data-diff demo/scatter-old.parquet demo/scatter-new.parquet --key id
+table_key([id], basis: declared)
+col_edit(c, changes: 2)
+row_edit(rows: 1, changes: 2, columns: [a, b])
+```
+
+```{r}
+#| label: scatter-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("scatter")
+show_view("old")
+show_view("new")
+```
+
+The diff sees an L shape: one row edit touching `a` and `b`, and one column edit touching `c` in two rows. SQL has no such distinction, so each column gets its own `CASE`.
+
+```{sql}
+--| label: scatter-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    CASE WHEN id = 1 THEN a + 1 ELSE a END AS a,
+    CASE WHEN id = 1 THEN b + 1 ELSE b END AS b,
+    CASE WHEN id IN (2, 3) THEN c + 1 ELSE c END AS c
+FROM old
+```
+
+```{r}
+#| label: scatter-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The first query joins in a patch table whose `NULL`s mean 'unchanged'. The second adds 1 where the diff says a cell changed, which matches the row-edit and column-edit lines but only holds because every change in this pair is +1.
+
+```{sql}
+--| label: scatter-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT
+    o.id,
+    COALESCE(p.a, o.a) AS a,
+    COALESCE(p.b, o.b) AS b,
+    COALESCE(p.c, o.c) AS c
+FROM old AS o
+LEFT JOIN (VALUES (1, 11, 41, NULL), (2, NULL, NULL, 81), (3, NULL, NULL, 91)) AS p(id, a, b, c)
+    ON o.id = p.id
+ORDER BY o.id
+```
+
+```{r}
+#| label: scatter-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: scatter-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (
+    a + (id = 1)::INTEGER AS a,
+    b + (id = 1)::INTEGER AS b,
+    c + (id > 1)::INTEGER AS c
+)
+FROM old
+```
+
+```{r}
+#| label: scatter-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### Positional matching with no key
+
+```text
+$ data-diff demo/no-key-old.parquet demo/no-key-new.parquet
+table_key([:row], basis: fallback)
+row_edit(rows: 1, changes: 1, columns: [reading])
+```
+
+```{r}
+#| label: no-key-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("no-key")
+show_view("old")
+show_view("new")
+```
+
+Rows 1 and 2 are identical in the old file, so only their position tells them apart. The query numbers the rows to do the same.
+
+```{sql}
+--| label: no-key-sql
+--| connection: con
+--| output.var: out
+SELECT
+    region,
+    CASE WHEN rn = 2 THEN 12.5 ELSE reading END AS reading
+FROM (SELECT *, row_number() OVER () AS rn FROM old)
+```
+
+```{r}
+#| label: no-key-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+Both queries keep the position-based approach. One swaps the row out with `UNION ALL` and puts it back in order, and the other rewrites it in place.
+
+```{sql}
+--| label: no-key-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT region, reading
+FROM (
+    SELECT region, reading, rn FROM (SELECT *, row_number() OVER () AS rn FROM old) WHERE rn <> 2
+    UNION ALL
+    SELECT 'north', 12.5, 2
+)
+ORDER BY rn
+```
+
+```{r}
+#| label: no-key-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: no-key-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT * EXCLUDE (rn) REPLACE (CASE WHEN rn = 2 THEN 12.5 ELSE reading END AS reading)
+FROM (SELECT *, row_number() OVER () AS rn FROM old)
+```
+
+```{r}
+#| label: no-key-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### A regenerated file
+
+```text
+$ data-diff demo/regenerate-old.parquet demo/regenerate-new.parquet
+table_key([:row], basis: fallback)
+table_regenerate()
+```
+
+```{r}
+#| label: regenerate-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("regenerate")
+show_view("old")
+show_view("new")
+```
+
+Nothing in the new file is derived from the old one, so no query over `old` can explain it. The honest query ignores `old` and states the new table.
+
+```{sql}
+--| label: regenerate-sql
+--| connection: con
+--| output.var: out
+SELECT * FROM (VALUES
+    ('c', 0.52::DOUBLE),
+    ('c', 0.13::DOUBLE),
+    ('d', 0.44::DOUBLE),
+    ('d', 0.97::DOUBLE)
+) AS t(batch, reading)
+```
+
+```{r}
+#| label: regenerate-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The plainest alternative is to ignore the old table and read the new file. The second query builds the columns from lists, which shows the new table is data with no formula behind it.
+
+```{sql}
+--| label: regenerate-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * FROM read_parquet('../demo/regenerate-new.parquet')
+```
+
+```{r}
+#| label: regenerate-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: regenerate-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT
+    unnest(['c', 'c', 'd', 'd']) AS batch,
+    unnest([0.52, 0.13, 0.44, 0.97]::DOUBLE[]) AS reading
+```
+
+```{r}
+#| label: regenerate-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+## Fanout
+
+```text
+$ data-diff demo/fanout-old.parquet demo/fanout-new.parquet --key id
+table_key([id], basis: declared)
+row_fanout(4 -> [4, 5], changes: 1)
+```
+
+```{r}
+#| label: fanout-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("fanout")
+show_view("old")
+show_view("new")
+```
+
+Key 4 now appears twice, which is what a join against a lookup with a duplicated key does. The query reproduces that cause, a left join whose lookup holds two rows for id 4.
+
+```{sql}
+--| label: fanout-sql
+--| connection: con
+--| output.var: out
+SELECT o.id, COALESCE(l.value, o.value) AS value
+FROM old AS o
+LEFT JOIN (VALUES (4, 40), (4, 41)) AS l(id, value) ON o.id = l.id
+ORDER BY 1, 2
+```
+
+```{r}
+#| label: fanout-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The first query is a plain `UNION ALL` of the extra row. The second expands key 4 into two rows with `unnest`, which keeps the duplicate attached to the row it came from.
+
+```{sql}
+--| label: fanout-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * FROM old
+UNION ALL
+SELECT 4, 41
+ORDER BY id, value
+```
+
+```{r}
+#| label: fanout-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: fanout-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT id, unnest(CASE WHEN id = 4 THEN [40, 41] ELSE [value] END) AS value
+FROM old
+ORDER BY 1, 2
+```
+
+```{r}
+#| label: fanout-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+## Types
+
+### Retyped columns
+
+```text
+$ data-diff demo/types-old.parquet demo/types-new.parquet --key id
+table_key([id], basis: declared)
+col_edit(id, type: Int32 -> Int64)
+col_edit(amount, type: Int32 -> Float64)
+```
+
+```{r}
+#| label: types-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("types")
+show_view("old")
+show_view("new")
+```
+
+The values are the same and only the types moved, so the query is a pair of casts.
+
+```{sql}
+--| label: types-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id::BIGINT AS id,
+    amount::DOUBLE AS amount
+FROM old
+```
+
+```{r}
+#| label: types-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+`REPLACE` changes the two columns in place. `TRY_CAST` returns `NULL` instead of failing when a value does not convert, which is a safer habit for real data.
+
+```{sql}
+--| label: types-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (id::BIGINT AS id, amount::DOUBLE AS amount)
+FROM old
+```
+
+```{r}
+#| label: types-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: types-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT TRY_CAST(id AS BIGINT) AS id, TRY_CAST(amount AS DOUBLE) AS amount
+FROM old
+```
+
+```{r}
+#| label: types-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### Retypes that keep their values
+
+```text
+$ data-diff demo/promoted-old.parquet demo/promoted-new.parquet
+table_key([id], basis: guessed, overlap: 1.00)
+col_edit(at, type: "Timestamp(Millisecond, Some(\"UTC\"))" -> "Timestamp(Microsecond, Some(\"UTC\"))")
+col_edit(price, type: Int64 -> "Decimal128(10, 2)")
+col_edit(day, type: Utf8 -> Date32)
+col_edit(at, changes: 1)
+```
+
+```{r}
+#| label: promoted-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("promoted")
+show_view("old")
+show_view("new")
+```
+
+Three columns are retyped, and one timestamp is also edited, from 00:00:02 to 00:00:02.5. The query casts `price` and `day`. For `at`, DuckDB's `TIMESTAMPTZ` is already microsecond precision, so the unit change needs no cast, and the edit is stated as a value.
+
+```{sql}
+--| label: promoted-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    CASE WHEN id = 2 THEN TIMESTAMPTZ '1970-01-01 00:00:02.5+00' ELSE "at" END AS "at",
+    price::DECIMAL(10, 2) AS price,
+    day::DATE AS day
+FROM old
+```
+
+```{r}
+#| label: promoted-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The first query parses the date string with an explicit strict format and casts the timestamp literal. The second uses plain `CAST` throughout.
+
+```{sql}
+--| label: promoted-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (
+    CASE WHEN id = 2 THEN CAST('1970-01-01 00:00:02.5+00' AS TIMESTAMPTZ) ELSE "at" END AS "at",
+    price::DECIMAL(10, 2) AS price,
+    strptime(day, '%Y-%m-%d')::DATE AS day
+)
+FROM old
+```
+
+```{r}
+#| label: promoted-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: promoted-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT
+    id,
+    CASE WHEN id = 2 THEN CAST('1970-01-01 00:00:02.5+00' AS TIMESTAMPTZ) ELSE "at" END AS "at",
+    CAST(price AS DECIMAL(10, 2)) AS price,
+    CAST(day AS DATE) AS day
+FROM old
+```
+
+```{r}
+#| label: promoted-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### Dates, and a type with no comparison
+
+```text
+$ data-diff demo/temporal-old.parquet demo/temporal-new.parquet
+table_key([id], basis: guessed, overlap: 1.00)
+col_edit(flag, type: Int64 -> Date32)
+row_edit(rows: 1, changes: 1, columns: [when])
+```
+
+```{r}
+#| label: temporal-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("temporal")
+show_view("old")
+show_view("new")
+```
+
+`flag` changed from an integer to a date, and no rule connects the two, so the old values play no part in the new ones. The query states the new dates. The edit to `when` is a single cell.
+
+```{sql}
+--| label: temporal-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    CASE WHEN id = 2 THEN DATE '2024-01-03' ELSE "when" END AS "when",
+    CASE id
+        WHEN 1 THEN DATE '2024-03-18'
+        WHEN 2 THEN DATE '2024-03-19'
+        WHEN 3 THEN DATE '2024-03-20'
+    END AS flag
+FROM old
+```
+
+```{r}
+#| label: temporal-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The first query assumes the new `flag` dates are one day apart, because that is what the three values do. It is a guess that fits and not something the diff reports. The second states the three dates in a patch table and so assumes nothing.
+
+```{sql}
+--| label: temporal-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (
+    CASE WHEN id = 2 THEN DATE '2024-01-03' ELSE "when" END AS "when",
+    DATE '2024-03-17' + id::INTEGER AS flag
+)
+FROM old
+```
+
+```{r}
+#| label: temporal-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: temporal-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT o.id, COALESCE(p."when", o."when") AS "when", p.flag
+FROM old AS o
+JOIN (VALUES
+    (1, NULL::DATE, DATE '2024-03-18'),
+    (2, DATE '2024-01-03', DATE '2024-03-19'),
+    (3, NULL::DATE, DATE '2024-03-20')
+) AS p(id, "when", flag) ON o.id = p.id
+ORDER BY o.id
+```
+
+```{r}
+#| label: temporal-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+## Row and column order
+
+```text
+$ data-diff demo/order-old.parquet demo/order-new.parquet --key id
+table_key([id], basis: declared)
+col_order(price, 3 -> 1)
+row_order(3 -> 1)
+```
+
+```{r}
+#| label: order-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("order")
+show_view("old")
+show_view("new")
+```
+
+No value changed. The column list sets the column order, and `ORDER BY` sets the row order, so the whole diff is those two clauses.
+
+```{sql}
+--| label: order-sql
+--| connection: con
+--| output.var: out
+SELECT price, id, product
+FROM old
+ORDER BY id = 103 DESC, id
+```
+
+```{r}
+#| label: order-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The diff says the row at position 3 moved to position 1, and the first query says exactly that. The second lists the new order explicitly. Both use `SELECT price, * EXCLUDE (price)` to move the column to the front without naming the others.
+
+```{sql}
+--| label: order-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT price, * EXCLUDE (price)
+FROM old
+ORDER BY id = (SELECT max(id) FROM old) DESC, id
+```
+
+```{r}
+#| label: order-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: order-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT price, * EXCLUDE (price)
+FROM old
+ORDER BY array_position([103, 101, 102], id)
+```
+
+```{r}
+#| label: order-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+## Renames and swaps
+
+### An exact rename
+
+```text
+$ data-diff demo/rename-old.parquet demo/rename-new.parquet --key id
+table_key([id], basis: declared)
+col_rename(amount -> total, basis: exact)
+row_edit(rows: 1, changes: 1, columns: [note])
+```
+
+```{r}
+#| label: rename-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("rename")
+show_view("old")
+show_view("new")
+```
+
+```{sql}
+--| label: rename-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    amount AS total,
+    CASE WHEN id = 2 THEN 'checked' ELSE note END AS note
+FROM old
+```
+
+```{r}
+#| label: rename-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+A column list on a CTE renames the columns by position, and `REPLACE` then edits the one that changed. The second query keeps the old name visible by joining the one changed note in from a patch table.
+
+```{sql}
+--| label: rename-alt-sql-1
+--| connection: con
+--| output.var: alt
+WITH renamed(id, total, note) AS (SELECT * FROM old)
+SELECT * REPLACE (CASE WHEN id = 2 THEN 'checked' ELSE note END AS note)
+FROM renamed
+```
+
+```{r}
+#| label: rename-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: rename-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT o.id, o.amount AS total, COALESCE(p.note, o.note) AS note
+FROM old AS o
+LEFT JOIN (VALUES (2, 'checked')) AS p(id, note) ON o.id = p.id
+ORDER BY o.id
+```
+
+```{r}
+#| label: rename-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### A renamed key
+
+```text
+$ data-diff demo/key-rename-old.parquet demo/key-rename-new.parquet --key customer_id/id
+table_key([customer_id -> id], basis: declared)
+col_rename(customer_id -> id, basis: declared)
+row_edit(rows: 1, changes: 1, columns: [amount])
+```
+
+```{r}
+#| label: key-rename-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("key-rename")
+show_view("old")
+show_view("new")
+```
+
+```{sql}
+--| label: key-rename-sql
+--| connection: con
+--| output.var: out
+SELECT
+    customer_id AS id,
+    CASE WHEN customer_id = 2 THEN 25 ELSE amount END AS amount
+FROM old
+```
+
+```{r}
+#| label: key-rename-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The same two styles as above, with the key as the renamed column.
+
+```{sql}
+--| label: key-rename-alt-sql-1
+--| connection: con
+--| output.var: alt
+WITH renamed(id, amount) AS (SELECT * FROM old)
+SELECT * REPLACE (CASE WHEN id = 2 THEN 25 ELSE amount END AS amount)
+FROM renamed
+```
+
+```{r}
+#| label: key-rename-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: key-rename-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT o.customer_id AS id, COALESCE(p.amount, o.amount) AS amount
+FROM old AS o
+LEFT JOIN (VALUES (2, 25)) AS p(customer_id, amount) ON o.customer_id = p.customer_id
+ORDER BY o.customer_id
+```
+
+```{r}
+#| label: key-rename-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### A rename with a few differing values
+
+```text
+$ data-diff demo/approx-rename-old.parquet demo/approx-rename-new.parquet --key id
+table_key([id], basis: declared)
+col_rename(amount -> total, basis: approximate)
+row_edit(rows: 1, changes: 1, columns: [total])
+```
+
+```{r}
+#| label: approx-rename-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("approx-rename")
+show_view("old")
+show_view("new")
+```
+
+```{sql}
+--| label: approx-rename-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    CASE WHEN id = 7 THEN 99 ELSE amount END AS total
+FROM old
+```
+
+```{r}
+#| label: approx-rename-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The rename is the same. The second query deletes the one differing row and inserts its new version.
+
+```{sql}
+--| label: approx-rename-alt-sql-1
+--| connection: con
+--| output.var: alt
+WITH renamed(id, total) AS (SELECT * FROM old)
+SELECT * REPLACE (CASE WHEN id = 7 THEN 99 ELSE total END AS total)
+FROM renamed
+```
+
+```{r}
+#| label: approx-rename-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: approx-rename-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT id, amount AS total FROM old WHERE id <> 7
+UNION ALL
+SELECT 7, 99
+ORDER BY id
+```
+
+```{r}
+#| label: approx-rename-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### A rename from a hint
+
+```text
+$ data-diff demo/hint-rename-old.parquet demo/hint-rename-new.parquet --key id \
+    --hint 'col_rename(discount -> markdown)'
+table_key([id], basis: declared)
+col_rename(discount -> markdown, basis: hinted)
+col_edit(markdown, changes: 3)
+```
+
+```{r}
+#| label: hint-rename-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("hint-rename")
+show_view("old")
+show_view("new")
+```
+
+All three values changed, so only a hint connects `discount` to `markdown`. The query renames the column and then states the new values. It does not guess a formula that fits three points.
+
+```{sql}
+--| label: hint-rename-sql
+--| connection: con
+--| output.var: out
+SELECT
+    id,
+    CASE id WHEN 1 THEN 99::BIGINT WHEN 2 THEN 98 WHEN 3 THEN 97 END AS markdown,
+    note
+FROM old
+```
+
+```{r}
+#| label: hint-rename-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+Both queries state the three new values and neither tries to find a formula. The first joins them in by `id`, and the second indexes a list of them.
+
+```{sql}
+--| label: hint-rename-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT o.id, p.markdown, o.note
+FROM old AS o
+JOIN (VALUES (1, 99::BIGINT), (2, 98), (3, 97)) AS p(id, markdown) ON o.id = p.id
+ORDER BY o.id
+```
+
+```{r}
+#| label: hint-rename-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: hint-rename-alt-sql-2
+--| connection: con
+--| output.var: alt
+SELECT id, [99, 98, 97][id::INTEGER]::BIGINT AS markdown, note
+FROM old
+```
+
+```{r}
+#| label: hint-rename-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### Swapped columns
+
+```text
+$ data-diff demo/swap-old.parquet demo/swap-new.parquet --key id
+table_key([id], basis: declared)
+col_rename(price -> cost, basis: swapped)
+col_rename(cost -> price, basis: swapped)
+col_order(price, 3 -> 2)
+```
+
+```{r}
+#| label: swap-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("swap")
+show_view("old")
+show_view("new")
+```
+
+A swap is the one change SQL expresses most naturally. A `SELECT` list reads every column from the old row, so each alias can take the other's contents.
+
+```{sql}
+--| label: swap-sql
+--| connection: con
+--| output.var: out
+SELECT id, cost AS price, price AS cost
+FROM old
+```
+
+```{r}
+#| label: swap-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+`REPLACE` evaluates every expression against the original row, so it can exchange two columns in one step. The second query goes through temporary names, the way you would swap with `ALTER TABLE ... RENAME COLUMN`.
+
+```{sql}
+--| label: swap-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (cost AS price, price AS cost)
+FROM old
+```
+
+```{r}
+#| label: swap-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: swap-alt-sql-2
+--| connection: con
+--| output.var: alt
+WITH temp AS (SELECT id, price AS cost_tmp, cost AS price_tmp FROM old)
+SELECT id, price_tmp AS price, cost_tmp AS cost
+FROM temp
+```
+
+```{r}
+#| label: swap-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+### Swapped columns of different types
+
+```text
+$ data-diff demo/swap-types-old.parquet demo/swap-types-new.parquet --key id
+table_key([id], basis: declared)
+col_rename(flag -> count, basis: swapped)
+col_rename(count -> flag, basis: swapped)
+col_order(flag, 3 -> 2)
+```
+
+```{r}
+#| label: swap-types-show
+#| echo: false
+#| results: asis
+#| layout-ncol: 2
+load_pair("swap-types")
+show_view("old")
+show_view("new")
+```
+
+The query is the same swap. The types follow the contents, which is why `flag` is now an integer column and `count` a boolean one, with no cast anywhere.
+
+```{sql}
+--| label: swap-types-sql
+--| connection: con
+--| output.var: out
+SELECT id, count AS flag, flag AS count
+FROM old
+```
+
+```{r}
+#| label: swap-types-check
+#| echo: false
+#| results: asis
+check()
+```
+
+::: {.callout-tip collapse="true" title="Alternative queries"}
+The same two approaches, with each column keeping its own type.
+
+```{sql}
+--| label: swap-types-alt-sql-1
+--| connection: con
+--| output.var: alt
+SELECT * REPLACE (count AS flag, flag AS count)
+FROM old
+```
+
+```{r}
+#| label: swap-types-alt-check-1
+#| echo: false
+#| results: asis
+check(alt)
+```
+
+```{sql}
+--| label: swap-types-alt-sql-2
+--| connection: con
+--| output.var: alt
+WITH temp AS (SELECT id, flag AS count_tmp, count AS flag_tmp FROM old)
+SELECT id, flag_tmp AS flag, count_tmp AS count
+FROM temp
+```
+
+```{r}
+#| label: swap-types-alt-check-2
+#| echo: false
+#| results: asis
+check(alt)
+```
+:::
+
+## One-sided diffs
+
+A file that was added or deleted has nothing to compare against, so the pair is not a pair. The demo has no dedicated fixtures for it. `data-diff :missing demo/basic-new.parquet` and `data-diff demo/basic-old.parquet :missing` use the basic files. As SQL, the two directions are table creation and table removal.
+
+```{sql}
+--| label: one-sided-sql
+--| connection: con
+--| eval: false
+-- table_add: the new file has no old counterpart
+CREATE TABLE basic AS SELECT * FROM read_parquet('demo/basic-new.parquet');
+
+-- table_drop: the old file has no new counterpart
+DROP TABLE basic;
+```
+
+```{=html}
+<style>
+  #demo-picker { position: sticky; top: 0; z-index: 10; padding: .6rem 0; background: var(--bs-body-bg, #fff); border-bottom: 1px solid rgba(128,128,128,.3); margin-bottom: 1rem; display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+  #demo-picker select { max-width: 100%; min-width: 16rem; }
+</style>
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var main = document.querySelector("main.content") || document.body;
+  var intro = main.querySelector("section#how-to-read-this-report");
+  var groups = Array.prototype.filter.call(main.querySelectorAll("section.level2"), function (s) { return s !== intro; });
+  var demos = [];
+  groups.forEach(function (g) {
+    var subs = g.querySelectorAll(":scope > section.level3");
+    if (subs.length) {
+      subs.forEach(function (s) { demos.push({ el: s, group: g, label: g.querySelector(":scope > h2").textContent + " / " + s.querySelector(":scope > h3").textContent }); });
+    } else {
+      demos.push({ el: g, group: g, label: g.querySelector(":scope > h2").textContent });
+    }
+  });
+  if (!intro || !demos.length) return;
+
+  var bar = document.createElement("div");
+  bar.id = "demo-picker";
+  bar.innerHTML = '<label for="demo-select"><strong>Show demo:</strong></label>';
+  var select = document.createElement("select");
+  select.id = "demo-select";
+  select.className = "form-select form-select-sm w-auto";
+  var all = new Option("All demos", "");
+  select.add(all);
+  demos.forEach(function (d) { select.add(new Option(d.label.replace(/\s+/g, " "), d.el.id)); });
+  bar.appendChild(select);
+  var prev = document.createElement("button");
+  prev.className = "btn btn-sm btn-outline-secondary"; prev.textContent = "\u2190 Previous";
+  var next = document.createElement("button");
+  next.className = "btn btn-sm btn-outline-secondary"; next.textContent = "Next \u2192";
+  bar.appendChild(prev); bar.appendChild(next);
+  intro.parentNode.insertBefore(bar, intro.nextSibling);
+
+  function show(id) {
+    var hasId = !!id;
+    groups.forEach(function (g) { g.hidden = false; });
+    demos.forEach(function (d) { d.el.hidden = hasId && d.el.id !== id; });
+    if (hasId) {
+      groups.forEach(function (g) {
+        var visible = Array.prototype.some.call(g.querySelectorAll("section"), function (s) { return !s.hidden && s.id === id; }) || g.id === id;
+        g.hidden = !visible;
+      });
+    }
+    select.value = id || "";
+    var idx = demos.map(function (d) { return d.el.id; }).indexOf(id);
+    prev.disabled = !hasId || idx <= 0;
+    next.disabled = !hasId || idx === demos.length - 1;
+    try { history.replaceState(null, "", hasId ? "#" + id : location.pathname + location.search); } catch (e) {}
+    window.scrollTo(0, 0);
+  }
+  function step(delta) {
+    var idx = demos.map(function (d) { return d.el.id; }).indexOf(select.value);
+    if (idx + delta >= 0 && idx + delta < demos.length) show(demos[idx + delta].el.id);
+  }
+  select.addEventListener("change", function () { show(select.value); });
+  prev.addEventListener("click", function () { step(-1); });
+  next.addEventListener("click", function () { step(1); });
+
+  var start = decodeURIComponent(location.hash.slice(1));
+  show(demos.some(function (d) { return d.el.id === start; }) ? start : "");
+});
+</script>
+```

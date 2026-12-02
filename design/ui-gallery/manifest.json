@@ -1,0 +1,306 @@
+{
+ "basic": {
+  "cmd": "data-diff demo/basic-old.parquet demo/basic-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\nrow_edit(rows: 1, changes: 2, columns: [name, score])\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "basic-0.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "basic-1.png"
+   },
+   {
+    "label": "name, score 1",
+    "file": "basic-2.png"
+   },
+   {
+    "label": "Cells edited 2",
+    "file": "basic-3.png"
+   }
+  ]
+ },
+ "compound-key": {
+  "cmd": "data-diff demo/compound-key-old.parquet demo/compound-key-new.parquet",
+  "text": "table_key([region, quarter], basis: guessed, overlap: 1.00)\nrow_edit(rows: 1, changes: 1, columns: [revenue])\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "compound-key-0.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "compound-key-1.png"
+   },
+   {
+    "label": "revenue 1",
+    "file": "compound-key-2.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "compound-key-3.png"
+   }
+  ]
+ },
+ "scatter": {
+  "cmd": "data-diff demo/scatter-old.parquet demo/scatter-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_edit(c, changes: 2)\nrow_edit(rows: 1, changes: 2, columns: [a, b])\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "scatter-0.png"
+   },
+   {
+    "label": "Columns edited 1",
+    "file": "scatter-1.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "scatter-2.png"
+   },
+   {
+    "label": "a, b 1",
+    "file": "scatter-3.png"
+   },
+   {
+    "label": "Cells edited 4",
+    "file": "scatter-4.png"
+   }
+  ]
+ },
+ "no-key": {
+  "cmd": "data-diff demo/no-key-old.parquet demo/no-key-new.parquet",
+  "text": "table_key([:row], basis: fallback)\nrow_edit(rows: 1, changes: 1, columns: [reading])\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "no-key-0.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "no-key-1.png"
+   },
+   {
+    "label": "reading 1",
+    "file": "no-key-2.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "no-key-3.png"
+   }
+  ]
+ },
+ "regenerate": {
+  "cmd": "data-diff demo/regenerate-old.parquet demo/regenerate-new.parquet",
+  "text": "table_key([:row], basis: fallback)\ntable_regenerate()\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "regenerate-0.png"
+   },
+   {
+    "label": "Columns edited 2",
+    "file": "regenerate-1.png"
+   },
+   {
+    "label": "batch, reading 4",
+    "file": "regenerate-2.png"
+   },
+   {
+    "label": "Cells edited 8",
+    "file": "regenerate-3.png"
+   }
+  ]
+ },
+ "fanout": {
+  "cmd": "data-diff demo/fanout-old.parquet demo/fanout-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\nrow_fanout(4 -> [4, 5], changes: 1)\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "fanout-0.png"
+   },
+   {
+    "label": "Fanout 1",
+    "file": "fanout-1.png"
+   }
+  ]
+ },
+ "types": {
+  "cmd": "data-diff demo/types-old.parquet demo/types-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_edit(id, type: Int32 -> Int64)\ncol_edit(amount, type: Int32 -> Float64)\n",
+  "shots": [
+   {
+    "label": "Schema 2",
+    "file": "types-0.png"
+   },
+   {
+    "label": "Columns edited 2",
+    "file": "types-1.png"
+   }
+  ]
+ },
+ "promoted": {
+  "cmd": "data-diff demo/promoted-old.parquet demo/promoted-new.parquet",
+  "text": "table_key([id], basis: guessed, overlap: 1.00)\ncol_edit(at, type: \"Timestamp(Millisecond, Some(\\\"UTC\\\"))\" -> \"Timestamp(Microsecond, Some(\\\"UTC\\\"))\")\ncol_edit(price, type: Int64 -> \"Decimal128(10, 2)\")\ncol_edit(day, type: Utf8 -> Date32)\ncol_edit(at, changes: 1)\n",
+  "shots": [
+   {
+    "label": "Schema 3",
+    "file": "promoted-0.png"
+   },
+   {
+    "label": "Columns edited 3",
+    "file": "promoted-1.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "promoted-2.png"
+   }
+  ]
+ },
+ "temporal": {
+  "cmd": "data-diff demo/temporal-old.parquet demo/temporal-new.parquet",
+  "text": "table_key([id], basis: guessed, overlap: 1.00)\ncol_edit(flag, type: Int64 -> Date32)\nrow_edit(rows: 1, changes: 1, columns: [when])\n",
+  "shots": [
+   {
+    "label": "Schema 1",
+    "file": "temporal-0.png"
+   },
+   {
+    "label": "Columns edited 1",
+    "file": "temporal-1.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "temporal-2.png"
+   },
+   {
+    "label": "when 1",
+    "file": "temporal-3.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "temporal-4.png"
+   }
+  ]
+ },
+ "order": {
+  "cmd": "data-diff demo/order-old.parquet demo/order-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_order(price, 3 -> 1)\nrow_order(3 -> 1)\n",
+  "shots": [
+   {
+    "label": "Schema 3",
+    "file": "order-0.png"
+   },
+   {
+    "label": "Rows moved 1",
+    "file": "order-1.png"
+   }
+  ]
+ },
+ "rename": {
+  "cmd": "data-diff demo/rename-old.parquet demo/rename-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_rename(amount -> total, basis: exact)\nrow_edit(rows: 1, changes: 1, columns: [note])\n",
+  "shots": [
+   {
+    "label": "Schema 1",
+    "file": "rename-0.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "rename-1.png"
+   },
+   {
+    "label": "note 1",
+    "file": "rename-2.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "rename-3.png"
+   }
+  ]
+ },
+ "key-rename": {
+  "cmd": "data-diff demo/key-rename-old.parquet demo/key-rename-new.parquet --key customer_id/id",
+  "text": "table_key([customer_id -> id], basis: declared)\ncol_rename(customer_id -> id, basis: declared)\nrow_edit(rows: 1, changes: 1, columns: [amount])\n",
+  "shots": [
+   {
+    "label": "Schema 1",
+    "file": "key-rename-0.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "key-rename-1.png"
+   },
+   {
+    "label": "amount 1",
+    "file": "key-rename-2.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "key-rename-3.png"
+   }
+  ]
+ },
+ "approx-rename": {
+  "cmd": "data-diff demo/approx-rename-old.parquet demo/approx-rename-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_rename(amount -> total, basis: approximate)\nrow_edit(rows: 1, changes: 1, columns: [total])\n",
+  "shots": [
+   {
+    "label": "Schema 1",
+    "file": "approx-rename-0.png"
+   },
+   {
+    "label": "Rows edited 1",
+    "file": "approx-rename-1.png"
+   },
+   {
+    "label": "total 1",
+    "file": "approx-rename-2.png"
+   },
+   {
+    "label": "Cells edited 1",
+    "file": "approx-rename-3.png"
+   }
+  ]
+ },
+ "hint-rename": {
+  "cmd": "data-diff demo/hint-rename-old.parquet demo/hint-rename-new.parquet --key id --hint 'col_rename(discount -> markdown)'",
+  "text": "table_key([id], basis: declared)\ncol_rename(discount -> markdown, basis: hinted)\ncol_edit(markdown, changes: 3)\n",
+  "shots": [
+   {
+    "label": "Schema 1",
+    "file": "hint-rename-0.png"
+   },
+   {
+    "label": "Columns edited 1",
+    "file": "hint-rename-1.png"
+   },
+   {
+    "label": "Cells edited 3",
+    "file": "hint-rename-2.png"
+   }
+  ]
+ },
+ "swap": {
+  "cmd": "data-diff demo/swap-old.parquet demo/swap-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_rename(price -> cost, basis: swapped)\ncol_rename(cost -> price, basis: swapped)\ncol_order(price, 3 -> 2)\n",
+  "shots": [
+   {
+    "label": "Schema 2",
+    "file": "swap-0.png"
+   }
+  ]
+ },
+ "swap-types": {
+  "cmd": "data-diff demo/swap-types-old.parquet demo/swap-types-new.parquet --key id",
+  "text": "table_key([id], basis: declared)\ncol_rename(flag -> count, basis: swapped)\ncol_rename(count -> flag, basis: swapped)\ncol_order(flag, 3 -> 2)\n",
+  "shots": [
+   {
+    "label": "Schema 2",
+    "file": "swap-types-0.png"
+   }
+  ]
+ }
+}
