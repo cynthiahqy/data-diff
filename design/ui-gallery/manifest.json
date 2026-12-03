@@ -127,6 +127,20 @@
    }
   ]
  },
+ "fanout-nokey": {
+  "cmd": "data-diff demo/fanout-old.parquet demo/fanout-new.parquet",
+  "text": "table_key([value], basis: guessed, overlap: 1.00)\nrow_add(rows: 1)\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "fanout-nokey-0.png"
+   },
+   {
+    "label": "Rows added 1",
+    "file": "fanout-nokey-1.png"
+   }
+  ]
+ },
  "types": {
   "cmd": "data-diff demo/types-old.parquet demo/types-new.parquet --key id",
   "text": "table_key([id], basis: declared)\ncol_edit(id, type: Int32 -> Int64)\ncol_edit(amount, type: Int32 -> Float64)\n",

@@ -14,7 +14,7 @@ const BIN = ROOT + "/target/release/data-diff";
 const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const pairs = [
  ["basic", ["--key","id"]], ["compound-key", []], ["scatter", ["--key","id"]], ["no-key", []],
- ["regenerate", []], ["fanout", ["--key","id"]], ["types", ["--key","id"]], ["promoted", []],
+ ["regenerate", []], ["fanout", ["--key","id"]], ["fanout-nokey", [], "demo", "fanout"], ["types", ["--key","id"]], ["promoted", []],
  ["temporal", []], ["order", ["--key","id"]], ["rename", ["--key","id"]],
  ["key-rename", ["--key","customer_id/id"]], ["approx-rename", ["--key","id"]],
  ["hint-rename", ["--key","id","--hint","col_rename(discount -> markdown)"]],
@@ -26,9 +26,9 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const env = { ...process.env, PATH: SP + "/bin:" + process.env.PATH };
 const manifest = {};
 let port = 9600;
-for (const [name, extra, dir = "demo"] of pairs) {
+for (const [name, extra, dir = "demo", source = name] of pairs) {
   if (only && !only.includes(name)) continue;
-  const old = `${dir}/${name}-old.parquet`, neu = `${dir}/${name}-new.parquet`;
+  const old = `${dir}/${source}-old.parquet`, neu = `${dir}/${source}-new.parquet`;
   const text = execFileSync(BIN, [old, neu, ...extra], { cwd: ROOT }).toString();
   const srv = spawn(BIN, [old, neu, ...extra, "--ui", "--port", String(port)], { cwd: ROOT, env, stdio: "ignore" });
   const dbg = port + 1000;
