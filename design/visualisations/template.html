@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Summary hierarchy: candidate visualisations</title>
+<style>
+:root{--bg:#fff;--fg:#1d1d1f;--mut:#6b6b70;--line:#d9d9de;--card:#f6f6f8;
+ --u:#e4e4e9;--e:#f2b441;--a:#4fae7e;--d:#e0754f;--m:#7b8fd6;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#18181b;--fg:#ececef;--mut:#9a9aa2;--line:#3a3a40;--card:#222226;
+ --u:#34343a;--e:#c98f1c;--a:#2f8a5e;--d:#b8553a;--m:#5870c0;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+header{padding:.8rem 1rem;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+h1{font-size:1.05rem;margin:0}
+nav a{margin-right:.7rem;color:var(--fg)}
+main{padding:1rem;max-width:1200px;margin:auto}
+.note{color:var(--mut);margin:.2rem 0 1rem}
+.case{border:1px solid var(--line);border-radius:8px;background:var(--card);padding:1rem;margin-bottom:1.5rem}
+.case h2{margin:0;font-size:1.1rem}
+.probe{color:var(--mut);margin:.1rem 0 .8rem}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+@media (max-width:900px){.grid{grid-template-columns:1fr}}
+.box{min-width:0;border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:.7rem}
+.box h3{margin:0 0 .5rem;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.tag{font-size:.7rem;border:1px solid var(--line);border-radius:4px;padding:0 .3rem;margin-left:.3rem;text-transform:none;letter-spacing:0}
+pre{margin:.3rem 0;font-size:12.5px;overflow-x:auto}
+.lvl{display:grid;grid-template-columns:9.5rem 1fr;gap:.6rem;padding:.3rem 0;border-top:1px solid var(--line)}
+.lvl:first-of-type{border-top:0}
+.lvl b{font-weight:600}
+.bar{display:flex;height:1.5rem;border-radius:4px;overflow:hidden;margin:.15rem 0 .1rem;background:var(--u)}
+.bar span{min-width:3px}
+.lab{font-size:12px;color:var(--mut);margin-bottom:.5rem}
+.lab i{font-style:normal;display:inline-block;width:.7rem;height:.7rem;border-radius:2px;margin:0 .25rem 0 .6rem;vertical-align:-1px}
+.map{border-collapse:separate;border-spacing:2px;font:12px ui-monospace,monospace}
+.map th{font-weight:600;padding:.1rem .35rem;text-align:left;color:var(--mut);white-space:nowrap}
+.map th small{display:block;font-weight:400}
+.map td{height:1.5rem;min-width:2.4rem;border-radius:3px;padding:0 .35rem;white-space:nowrap}
+.map td.u{background:var(--u)}.map td.e{background:var(--e);color:#000}.map td.a{background:var(--a);color:#fff}.map td.d{background:var(--d);color:#fff}.map td.m{background:var(--m);color:#fff}
+.map th.rh{text-align:right}
+.chip{display:inline-block;font:11px system-ui;border:1px solid var(--line);border-radius:10px;padding:0 .4rem;margin-left:.3rem;color:var(--fg)}
+.chip.t{background:var(--m);color:#fff;border-color:transparent}
+.tabs{display:flex;flex-wrap:wrap;gap:.3rem;margin:.2rem 0 .5rem}
+.tabs button,.seg button{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;padding:.15rem .6rem;cursor:pointer}
+.tabs button[aria-pressed=true],.seg button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+img{width:100%;height:auto;border:1px solid var(--line);border-radius:6px;display:block}
+.tbls{display:grid;grid-template-columns:auto auto;gap:.8rem;overflow-x:auto}
+table.p{border-collapse:collapse;font:12px ui-monospace,monospace}
+table.p th,table.p td{border:1px solid var(--line);padding:.1rem .4rem;white-space:nowrap;text-align:left}
+</style></head><body>
+<header><h1>Summary hierarchy: candidate visualisations</h1>
+<nav id="nav"></nav>
+<span class="seg" id="scale"></span></header>
+<main>
+<p class="note">One card per case from the "Cases to test the hierarchy" table. <b>Today</b> is real output from the tool: the text diff and the UI. <b>Candidate A</b> is the proposed ranked summary written out by hand. <b>Candidate B</b> shows proportions. <b>Candidate C</b> is a cell-level change map computed from the two tables. A, B and C are mockups, not tool output. The "10 million rows" numbers are an illustrative scenario for each case, not measured.</p>
+<div id="cases"></div></main>
+<script>
+const CASES = __DATA__;
+let scale = "small";
+const LABEL = {small: "As measured (demo pair)", large: "Illustrative: 10 million rows"};
+const COLOR = {unchanged: "var(--u)", edited: "var(--e)", added: "var(--a)", dropped: "var(--d)", moved: "var(--m)"};
+const fmt = n => n.toLocaleString("en-US");
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else e.setAttribute(k, v); } kids.forEach(k => e.append(k)); return e; };
+const num = v => (v !== null && v !== undefined && v !== "" && !isNaN(Number(v))) ? Number(v) : null;
+const same = (a, b) => { const x = num(a), y = num(b); return (x !== null && y !== null) ? x === y : a === b; };
+
+function changeMap(c) {
+  const o = c.tables.old, n = c.tables.new, k = c.key;
+  const group = rows => { const m = new Map(); rows.forEach(r => { const a = m.get(r[k]) || []; a.push(r); m.set(r[k], a); }); return m; };
+  const oG = group(o.rows), nG = group(n.rows);
+  const ids = [...oG.keys(), ...[...nG.keys()].filter(id => !oG.has(id))];
+  const cols = [...o.cols, ...n.cols.filter(x => !o.cols.includes(x))];
+  const ty = (t, col) => t.types[t.cols.indexOf(col)];
+  const t = el("table", {class: "map"});
+  const head = t.createTHead().insertRow(); head.append(el("th", {class: "rh", text: k}));
+  cols.filter(x => x !== k).forEach(col => {
+    const th = el("th", {text: col});
+    const to = o.cols.includes(col) ? ty(o, col) : null, tn = n.cols.includes(col) ? ty(n, col) : null;
+    if (!to) th.append(el("span", {class: "chip", text: "added"}));
+    else if (!tn) th.append(el("span", {class: "chip", text: "dropped"}));
+    else if (to !== tn) th.append(el("span", {class: "chip t", text: to + " → " + tn}));
+    head.append(th);
+  });
+  const body = t.createTBody();
+  const valueCols = cols.filter(x => x !== k);
+  ids.forEach(id => {
+    const ros = oG.get(id) || [], rns = nG.get(id) || [];
+    if (ros.length > 1 || rns.length > 1) {          // one key matching several rows: a fanout, not an edit
+      for (let i = 0; i < Math.max(ros.length, rns.length); i++) {
+        const tr = body.insertRow(); tr.insertCell().outerHTML = "<th class='rh'>" + id + "</th>";
+        valueCols.forEach(col => { const td = tr.insertCell(); td.className = "m"; td.textContent = (rns[i] || ros[i])[col] ?? ""; });
+      }
+      return;
+    }
+    const ro = ros[0], rn = rns[0];
+    const tr = body.insertRow(); tr.insertCell().outerHTML = "<th class='rh'>" + id + "</th>";
+    valueCols.forEach(col => {
+      const td = tr.insertCell(); let cls, txt = "";
+      if (!rn) { cls = "d"; txt = ro[col] ?? ""; }
+      else if (!ro) { cls = "a"; txt = rn[col] ?? ""; }
+      else if (!o.cols.includes(col)) { cls = "a"; txt = rn[col] ?? ""; }
+      else if (!n.cols.includes(col)) { cls = "d"; txt = ro[col] ?? ""; }
+      else if (same(ro[col], rn[col])) { cls = "u"; }
+      else { cls = "e"; txt = ro[col] + " → " + rn[col]; }
+      td.className = cls; td.textContent = txt;
+    });
+  });
+  const uniq = a => [...new Set(a)];
+  const oIds = uniq(o.rows.map(r => r[k])).filter(id => nG.has(id)), nIds = uniq(n.rows.map(r => r[k])).filter(id => oG.has(id));
+  const rowsMoved = oIds.join() !== nIds.join();
+  const common = o.cols.filter(x => n.cols.includes(x));
+  const colsMoved = common.join() !== n.cols.filter(x => o.cols.includes(x)).join();
+  const wrap = el("div", {class: "tblwrap", style: "overflow-x:auto"}, t);
+  const chips = el("div", {class: "lab"});
+  if (rowsMoved) chips.append(el("span", {class: "chip t", text: "rows reordered: new order " + uniq(n.rows.map(r => r[k])).join(", ")}));
+  if (colsMoved) chips.append(el("span", {class: "chip t", text: "columns reordered: " + n.cols.join(", ")}));
+  return [wrap, chips];
+}
+
+function legend() {
+  const l = el("div", {class: "lab"});
+  [["unchanged", "unchanged"], ["edited", "edited"], ["added", "added"], ["dropped", "dropped"], ["moved", "moved / fanned out"]].forEach(([c, t]) => { const i = el("i"); i.style.background = COLOR[c]; l.append(i, document.createTextNode(t)); });
+  return l;
+}
+
+function card(c) {
+  const sec = el("section", {class: "case", id: c.pair});
+  sec.append(el("h2", {text: c.title}), el("p", {class: "probe", text: "Probes: " + c.probes + ". Demo pair: " + c.pair}));
+  const spec = () => c.spec[scale];
+  const top = el("div", {class: "grid"});
+  // Today: text output and UI
+  const today = el("div", {class: "box"}, el("h3", {}, document.createTextNode("Today: tool output"), el("span", {class: "tag", text: "real"})));
+  today.append(el("pre", {text: "$ " + c.cmd}), el("pre", {text: c.text.trimEnd()}));
+  const tb = el("div", {class: "tbls"});
+  ["old", "new"].forEach(w => {
+    const t = c.tables[w], tbl = el("table", {class: "p"}), h = tbl.createTHead().insertRow();
+    t.cols.forEach((col, i) => { const th = el("th", {text: col}); th.append(el("small", {text: t.types[i], style: "display:block;color:var(--mut);font-weight:400"})); h.append(th); });
+    const b = tbl.createTBody(); t.rows.forEach(r => { const tr = b.insertRow(); t.cols.forEach(col => tr.insertCell().textContent = r[col] ?? "null"); });
+    tb.append(el("div", {}, el("div", {class: "lab", text: w === "old" ? "Before" : "After"}), tbl));
+  });
+  today.append(tb);
+  const ui = el("div", {class: "box"}, el("h3", {}, document.createTextNode("Today: data-diff --ui"), el("span", {class: "tag", text: "real"})));
+  const tabs = el("div", {class: "tabs"}), img = el("img");
+  let v = 0;
+  const showShot = () => { tabs.replaceChildren(...c.shots.map((s, i) => { const b = el("button", {text: s.label}); b.setAttribute("aria-pressed", String(i === v)); b.onclick = () => { v = i; showShot(); }; return b; })); img.src = c.shots[v].img; img.alt = c.title + ": " + c.shots[v].label; };
+  showShot(); ui.append(tabs, img);
+  top.append(today, ui); sec.append(top);
+  // Candidates
+  const cand = el("div", {class: "grid", style: "margin-top:1rem"});
+  const A = el("div", {class: "box"}), B = el("div", {class: "box"});
+  const C = el("div", {class: "box", style: "grid-column:1/-1"});
+  const draw = () => {
+    const s = spec();
+    A.replaceChildren(el("h3", {}, document.createTextNode("Candidate A: ranked summary"), el("span", {class: "tag", text: "mockup"})), el("div", {class: "lab", text: LABEL[scale] + ": " + s.total}));
+    s.levels.forEach(([name, text]) => A.append(el("div", {class: "lvl"}, el("b", {text: name}), el("span", {text}))));
+    B.replaceChildren(el("h3", {}, document.createTextNode("Candidate B: proportions"), el("span", {class: "tag", text: "mockup"})), el("div", {class: "lab", text: LABEL[scale] + ": " + s.total}));
+    s.bars.forEach(([name, segs]) => {
+      const total = segs.reduce((a, x) => a + x[1], 0);
+      B.append(el("div", {class: "lab", text: name + ": " + fmt(total)}));
+      const bar = el("div", {class: "bar"});
+      segs.forEach(([kind, n, label]) => { const sp = el("span", {title: label + ": " + fmt(n) + " (" + (100 * n / total).toPrecision(2) + "%)"}); sp.style.width = (100 * n / total) + "%"; sp.style.background = COLOR[kind]; bar.append(sp); });
+      B.append(bar);
+      B.append(el("div", {class: "lab", text: segs.map(([, n, label]) => fmt(n) + " " + label + " (" + (100 * n / total < 0.01 ? "<0.01" : (100 * n / total).toFixed(100 * n / total < 1 ? 3 : 1)) + "%)").join(" · ")}));
+    });
+    B.append(el("div", {class: "lab", text: "Bars use true proportions, so a tiny share stays a sliver (minimum 3 px). The counts beside them carry the size."}));
+  };
+  C.append(el("h3", {}, document.createTextNode("Candidate C: change map"), el("span", {class: "tag", text: "computed from the two tables"})), legend());
+  changeMap(c).forEach(x => C.append(x));
+  cand.append(A, B, C); sec.append(cand);
+  sec._draw = draw; draw();
+  return sec;
+}
+const root = document.getElementById("cases"), nav = document.getElementById("nav");
+const secs = CASES.map(c => { const s = card(c); root.append(s); nav.append(el("a", {href: "#" + c.pair, text: c.title})); return s; });
+const seg = document.getElementById("scale");
+Object.keys(LABEL).forEach(k => { const b = el("button", {text: LABEL[k]}); b.onclick = () => { scale = k; [...seg.children].forEach((x, i) => x.setAttribute("aria-pressed", String(Object.keys(LABEL)[i] === k))); secs.forEach(s => s._draw()); }; b.setAttribute("aria-pressed", String(k === scale)); seg.append(b); });
+</script></body></html>

@@ -302,5 +302,43 @@
     "file": "swap-types-0.png"
    }
   ]
+ },
+ "append": {
+  "cmd": "data-diff design/cases/append-old.parquet design/cases/append-new.parquet",
+  "text": "table_key([id], basis: guessed, overlap: 1.00)\nrow_add(rows: 2)\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "append-0.png"
+   },
+   {
+    "label": "Rows added 2",
+    "file": "append-1.png"
+   }
+  ]
+ },
+ "filter": {
+  "cmd": "data-diff design/cases/filter-old.parquet design/cases/filter-new.parquet",
+  "text": "table_key([id], basis: guessed, overlap: 1.00)\nrow_drop(rows: 4)\n",
+  "shots": [
+   {
+    "label": "Schema 0",
+    "file": "filter-0.png"
+   },
+   {
+    "label": "Rows dropped 4",
+    "file": "filter-1.png"
+   }
+  ]
+ },
+ "derived": {
+  "cmd": "data-diff design/cases/derived-old.parquet design/cases/derived-new.parquet",
+  "text": "table_key([id], basis: guessed, overlap: 1.00)\ncol_add(total)\n",
+  "shots": [
+   {
+    "label": "Schema 1",
+    "file": "derived-0.png"
+   }
+  ]
  }
 }

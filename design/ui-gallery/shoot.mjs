@@ -19,15 +19,16 @@ const pairs = [
  ["key-rename", ["--key","customer_id/id"]], ["approx-rename", ["--key","id"]],
  ["hint-rename", ["--key","id","--hint","col_rename(discount -> markdown)"]],
  ["swap", ["--key","id"]], ["swap-types", ["--key","id"]],
+ ["append", [], "design/cases"], ["filter", [], "design/cases"], ["derived", [], "design/cases"],
 ];
 const only = process.argv[2] ? process.argv[2].split(",") : null;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const env = { ...process.env, PATH: SP + "/bin:" + process.env.PATH };
 const manifest = {};
 let port = 9600;
-for (const [name, extra] of pairs) {
+for (const [name, extra, dir = "demo"] of pairs) {
   if (only && !only.includes(name)) continue;
-  const old = `demo/${name}-old.parquet`, neu = `demo/${name}-new.parquet`;
+  const old = `${dir}/${name}-old.parquet`, neu = `${dir}/${name}-new.parquet`;
   const text = execFileSync(BIN, [old, neu, ...extra], { cwd: ROOT }).toString();
   const srv = spawn(BIN, [old, neu, ...extra, "--ui", "--port", String(port)], { cwd: ROOT, env, stdio: "ignore" });
   const dbg = port + 1000;
